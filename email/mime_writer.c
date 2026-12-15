@@ -115,7 +115,7 @@ static int open_attachment(Attachment *file, const char *path, MailError *error)
     free(wide);
     if (!file->stream)
         return mail_fail(error, "Không mở được %s (%s).", name, strerror(errno));
-    struct _stat64 st;
+    struct __stat64 st;
     if (_fstat64(_fileno(file->stream), &st) || (st.st_mode & _S_IFMT) != _S_IFREG)
         return mail_fail(error, "%s không phải tệp thông thường.", name);
 #else

@@ -1,77 +1,71 @@
-# Gửi email nội bộ bằng C
+# POP3 Mail Client bằng C
 
-Phần của Hiếu trong đề tài 2 gồm giao diện soạn thư, SMTP client qua TCP, tạo MIME và mã hóa, giải mã Base64. Có thể chạy riêng phần gửi hoặc gọi từ menu POP3 của Hải.
+Ứng dụng quản lý email trên giao diện console (viết bằng C11), giao tiếp với Mail Server nội bộ qua TCP Socket gồm đầy đủ hai luồng:
+- **Nhận email (POP3)**: kết nối TCP/POP3S/STLS, đăng nhập (`USER`/`PASS`), xem danh sách hộp thư (`STAT`/`LIST`/`TOP`), đọc nội dung email (`RETR`), phân tích header/body/MIME (hỗ trợ UTF-8 RFC 2047, RFC 2231, HTML, `multipart/*`), giải mã Base64 / Quoted-Printable và tải tệp đính kèm an toàn.
+- **Gửi email (SMTP)**: giao diện soạn thư, kết nối SMTP qua TCP/STARTTLS, xác thực `AUTH PLAIN`/`LOGIN`, kiểm tra `SIZE`, tạo MIME 1.0 kèm nhiều tệp đính kèm và mã hóa Base64.
 
-## Chạy với user1 và user2
+## Cấu trúc thư mục
 
-Cần GCC và GNU Make. Chạy trong thư mục có `Makefile`.
+- `main.c` — Điểm vào ứng dụng, màn hình đăng nhập POP3 và menu chức năng tích hợp.
+- `network/pop3_client.c`, `network/pop3_client.h` — POP3 client qua TCP Socket (hỗ trợ tùy chọn POP3S/STLS khi biên dịch với `TLS=1`).
+- `network/smtp_client.c`, `network/smtp_client.h`, `network/smtp_io.c`, `network/smtp_io.h` — SMTP client và lớp TCP/TLS I/O.
+- `email/email_parser.c`, `email/email_parser.h` — Phân tích header, body (văn bản/HTML) và cấu trúc MIME multipart.
+- `email/attachment.c`, `email/attachment.h` — Chuẩn hóa tên tệp (chống path traversal), xử lý trùng tên không ghi đè ngoài ý muốn, giải mã và lưu tệp nhị phân.
+- `email/mime_writer.c`, `email/mime_writer.h`, `email/message.h` — Tạo nội dung email chuẩn MIME khi gửi.
+- `ui/compose.c`, `ui/compose.h` — Giao diện console soạn thư và đính kèm tệp.
+- `utils/base64.c`, `utils/base64.h`, `utils/mail_error.h` — Mã hóa/giải mã Base64, quản lý lỗi và xóa vùng nhớ mật khẩu.
+
+## Biên dịch và chạy
+
+Cần GCC và GNU Make. Chạy trong thư mục chứa `Makefile`.
 
 **Linux hoặc WSL**
 
 ```sh
 make
-./smtp_client
+./mail_client
 ```
 
-**Windows với MinGW-w64**
+**Windows (MinGW / MinGW-w64)**
 
 ```powershell
 mingw32-make
-.\smtp_client.exe
+.\mail_client.exe
 ```
 
-Mặc định chương trình kết nối SMTP tại `127.0.0.1:25` và thêm miền `localhost` cho tên tài khoản viết tắt. Đây là giá trị mặc định của client. Hãy chọn địa chỉ và miền mà dịch vụ SMTP của máy chủ nội bộ thực sự nhận thư. Dovecot phục vụ phần đọc thư qua POP3. Phần gửi cần một dịch vụ SMTP như Postfix có thể chuyển thư vào các hộp thư đó.
-
-Ví dụ nếu máy chủ nhận thư cho miền `test.local` trên cổng 25, dùng lệnh sau.
-
-```sh
-./smtp_client --host 127.0.0.1 --port 25 --domain test.local
-```
-
-1. Nhập `user1` ở ô người gửi. Có thể nhập địa chỉ đầy đủ như `user1@test.local`.
-2. Chọn `1` để gửi văn bản hoặc `2` để đính kèm tệp. Nhập `user2` ở ô người nhận. Tên viết tắt dùng cùng miền với người gửi.
-3. Nhập tiêu đề và nội dung nhiều dòng. Gõ `.` trên dòng riêng để kết thúc. Gõ `..` để viết một dòng chỉ có dấu chấm. Có thể để trống nội dung khi gửi tệp.
-4. Với lựa chọn `2`, nhập mỗi đường dẫn trên một dòng, kể cả khi tên có dấu cách. Nhấn Enter trên dòng trống sau tệp cuối. Dùng đường dẫn theo môi trường chạy chương trình, ví dụ `/mnt/g/Downloads/Báo cáo.pdf` trong WSL hoặc `G:\Downloads\Báo cáo.pdf` trên Windows.
-5. Nhập `y` để gửi. Chọn `3` để đổi tài khoản gửi hoặc `0` để thoát.
-
-## Xác thực SMTP
-
-- Nếu SMTP cho phép gửi nội bộ từ máy cục bộ, dùng lệnh mặc định.
-- Nếu SMTP yêu cầu đăng nhập, thêm `--auth`. Chương trình lấy phần trước `@` làm tên đăng nhập và hỏi mật khẩu ở terminal với chế độ ẩn. Máy chủ cần hỗ trợ AUTH PLAIN hoặc LOGIN.
-- Với kết nối cần STARTTLS, biên dịch với OpenSSL (trên Ubuntu cần `libssl-dev`) và dùng tên máy chủ khớp chứng chỉ. Ví dụ dưới đây dùng cổng 587 và miền minh họa.
+**Biên dịch kèm OpenSSL (cho POP3S, STLS, SMTP STARTTLS)**
 
 ```sh
 make TLS=1
-./smtp_client --host mail.test.local --port 587 --domain test.local --starttls --auth
 ```
 
-Nếu dùng CA nội bộ, đặt `SSL_CERT_FILE` trỏ đến tệp PEM chứa CA tin cậy. Chương trình chỉ cho phép gửi mật khẩu trên kết nối loopback hoặc sau khi xác minh TLS thành công. Tùy chọn `--starttls` yêu cầu máy chủ hỗ trợ nâng cấp kết nối SMTP. Client chưa hỗ trợ TLS ngầm định trên cổng 465.
+## Tùy chọn dòng lệnh
 
-## Ghép với menu POP3
+Mặc định chương trình kết nối POP3 tại `127.0.0.1:110`, SMTP tại `127.0.0.1:25`, miền `localhost`, lưu tệp đính kèm vào thư mục `downloads/`.
 
-Giữ một hàm `main` của nhóm. Liên kết các tệp trong biến `SOURCES` của Makefile trừ `main.c` chạy riêng ở đây. Nếu dùng OpenSSL trên Linux, giữ xử lý `SIGPIPE` như trong `main.c`.
+Ví dụ kết nối tới Mail Server nội bộ miền `test.local`:
 
-```c
-#include "ui/compose.h"
-
-/* Trong menu sau khi đăng nhập POP3, sender là địa chỉ đầy đủ của tài khoản. */
-void send_from_menu(const char *sender, int with_files)
-{
-    SmtpConfig smtp = {.host = "127.0.0.1", .port = 25};
-    compose_mail(&smtp, sender, with_files);
-}
+```sh
+./mail_client --pop3-host 127.0.0.1 --pop3-port 110 --smtp-host 127.0.0.1 --smtp-port 25 --domain test.local
 ```
 
-Truyền `with_files = 0` cho thư thường hoặc `1` cho thư đính kèm. Nếu cần AUTH, đặt thêm `smtp.username` và để `smtp.password = NULL` để giao diện hỏi mật khẩu. Có thể dùng trực tiếp `smtp_send()` trong `network/smtp_client.h` khi đã có dữ liệu `MailMessage` từ giao diện khác.
+Các cờ hỗ trợ:
+- `--pop3-host HOST`, `--pop3-port PORT`: Địa chỉ và cổng POP3 Server.
+- `--smtp-host HOST`, `--smtp-port PORT`: Địa chỉ và cổng SMTP Server.
+- `--domain DOMAIN`: Miền mặc định cho tên tài khoản viết tắt (ví dụ `user1` -> `user1@test.local`).
+- `--downloads DIR`: Thư mục lưu tệp đính kèm tải về (mặc định `downloads`).
+- `--smtp-auth`: Dùng tài khoản đang đăng nhập để xác thực SMTP (`AUTH PLAIN`/`LOGIN`).
+- `--starttls`: Bắt buộc nâng cấp kết nối SMTP lên TLS.
+- `--pop3s` / `--stls`: Bật TLS ngầm định (mặc định cổng 995) hoặc nâng cấp `STLS` cho POP3.
 
-- `SMTP_ACCEPTED` nghĩa là máy chủ đã trả mã 250 sau DATA. Để xác nhận thư đến đích, mở hộp thư của người nhận.
-- `SMTP_UNCONFIRMED` nghĩa là client mất phản hồi sau khi gửi xong dữ liệu. Kiểm tra hộp thư trước khi gửi lại để tránh trùng thư.
-- `SMTP_FAILED` đi kèm lý do trong `MailError.text`.
+## Luồng sử dụng
 
-Phần đọc thư có thể dùng `base64_decode()` từ `utils/base64.h`. Hàm chấp nhận các dòng Base64 phân cách bằng CRLF. Khi lưu tệp nhị phân, ghi đúng `written` byte. Tiêu đề UTF-8 dùng encoded-word dạng `=?UTF-8?B?...?=`, tên tệp UTF-8 dùng `filename*=UTF-8''...` với các byte mã hóa theo phần trăm. Nội dung văn bản dùng `7bit` hoặc `base64` theo giá trị `Content-Transfer-Encoding` của từng phần MIME.
-
-## Kịch bản demo của nhóm
-
-Gửi một thư tiếng Việt từ `user1` đến `user2`, sau đó gửi một thư kèm PDF và ảnh có tên chứa khoảng trắng. Đăng nhập lại POP3 bằng `user2`, đối chiếu tiêu đề, nội dung và tên tệp. So sánh SHA-256 của từng tệp tải về với tệp gốc bằng `sha256sum` hoặc `Get-FileHash`.
-
-Các tình huống lỗi cần phân biệt gồm địa chỉ sai, đường dẫn không tồn tại, SMTP từ chối người nhận, sai mật khẩu và thư lớn hơn giới hạn `SIZE`. Giới hạn này tính cả phần đầu thư, các dòng MIME và dữ liệu sau mã hóa Base64.
+1. Chạy chương trình và đăng nhập bằng tài khoản POP3 (ví dụ `user1`, mật khẩu nhập ở chế độ ẩn).
+2. Chọn chức năng trong menu chính:
+   - `1`: Xem danh sách email (INBOX).
+   - `2`: Chọn số thứ tự để đọc chi tiết email (và có thể tải tệp đính kèm ngay).
+   - `3`: Tải tệp đính kèm từ email về thư mục `downloads/` (hỏi xử lý nếu trùng tên tệp, hỗ trợ tự động đổi tên `ten (1).ext`).
+   - `4`: Gửi email văn bản qua SMTP.
+   - `5`: Gửi email kèm một hoặc nhiều tệp đính kèm qua SMTP.
+   - `6`: Đăng xuất (`QUIT`) để chuyển sang tài khoản khác (ví dụ `user2`).
+   - `0`: Thoát chương trình.
