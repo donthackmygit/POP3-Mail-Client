@@ -1,12 +1,3 @@
-#ifdef _WIN32
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-typedef SOCKET Socket;
-#define BAD_SOCKET INVALID_SOCKET
-#else
 #define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <errno.h>
@@ -15,12 +6,9 @@ typedef SOCKET Socket;
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
-typedef int Socket;
-#define BAD_SOCKET (-1)
-#define closesocket close
+
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
-#endif
 #endif
 
 #include "smtp_io.h"
@@ -34,7 +22,7 @@ typedef int Socket;
 enum { TIMEOUT_SECONDS = 15 };
 
 struct SmtpIO {
-    Socket fd;
+    int fd;
     MailError *error;
     int loopback;
     char buffer[4096];
@@ -59,31 +47,14 @@ static int is_loopback(const struct sockaddr *addr)
 }
 
 /* Chỉ chuyển sang non-blocking lúc connect. Đọc và ghi dùng timeout socket. */
-static int connect_timed(Socket fd, const struct addrinfo *addr)
+static int connect_timed(int fd, const struct addrinfo *addr)
 {
-#ifdef _WIN32
-    u_long mode = 1;
-    if (ioctlsocket(fd, FIONBIO, &mode))
-        return -1;
-    DWORD timeout = TIMEOUT_SECONDS * 1000;
-    int len = sizeof(int);
-    int nfds = 0;
-#else
     int flags = fcntl(fd, F_GETFL);
     if (fd >= FD_SETSIZE || flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK))
         return -1;
-    struct timeval timeout = {TIMEOUT_SECONDS, 0};
-    socklen_t len = sizeof(int);
-    int nfds = fd + 1;
-#endif
-    if (connect(fd, addr->ai_addr, (int)addr->ai_addrlen) != 0) {
-#ifdef _WIN32
-        if (WSAGetLastError() != WSAEWOULDBLOCK)
-            return -1;
-#else
+    if (connect(fd, addr->ai_addr, addr->ai_addrlen) != 0) {
         if (errno != EINPROGRESS)
             return -1;
-#endif
         fd_set writable, failed;
         FD_ZERO(&writable);
         FD_ZERO(&failed);
@@ -91,20 +62,16 @@ static int connect_timed(Socket fd, const struct addrinfo *addr)
         FD_SET(fd, &failed);
         struct timeval wait = {TIMEOUT_SECONDS, 0};
         int status = 0;
-        if (select(nfds, NULL, &writable, &failed, &wait) <= 0 ||
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&status, &len) || status)
+        socklen_t len = sizeof status;
+        if (select(fd + 1, NULL, &writable, &failed, &wait) <= 0 ||
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &status, &len) || status)
             return -1;
     }
-#ifdef _WIN32
-    mode = 0;
-    if (ioctlsocket(fd, FIONBIO, &mode))
-        return -1;
-#else
     if (fcntl(fd, F_SETFL, flags))
         return -1;
-#endif
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout) ||
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof timeout))
+    struct timeval timeout = {TIMEOUT_SECONDS, 0};
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout))
         return -1;
     return 0;
 }
@@ -117,15 +84,7 @@ SmtpIO *smtp_io_open(const char *host, unsigned short port, MailError *error)
         return NULL;
     }
     io->error = error;
-    io->fd = BAD_SOCKET;
-#ifdef _WIN32
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa)) {
-        mail_fail(error, "Không khởi tạo được Winsock.");
-        free(io);
-        return NULL;
-    }
-#endif
+    io->fd = -1;
     char service[6];
     snprintf(service, sizeof service, "%u", (unsigned)port);
     struct addrinfo hints = {0}, *addresses;
@@ -137,18 +96,18 @@ SmtpIO *smtp_io_open(const char *host, unsigned short port, MailError *error)
         return NULL;
     }
     for (const struct addrinfo *a = addresses; a; a = a->ai_next) {
-        Socket fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (fd == BAD_SOCKET)
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0)
             continue;
         if (!connect_timed(fd, a)) {
             io->fd = fd;
             io->loopback = is_loopback(a->ai_addr);
             break;
         }
-        closesocket(fd);
+        close(fd);
     }
     freeaddrinfo(addresses);
-    if (io->fd == BAD_SOCKET) {
+    if (io->fd < 0) {
         mail_fail(error, "Không kết nối được SMTP tại %s:%u. Kiểm tra máy chủ và cổng.",
                   host, (unsigned)port);
         smtp_io_close(io);
@@ -168,7 +127,7 @@ int smtp_io_starttls(SmtpIO *io, const char *host)
         return mail_fail(io->error, "Không khởi tạo được TLS hoặc kho chứng chỉ CA.");
     SSL_CTX_set_verify(io->ctx, SSL_VERIFY_PEER, NULL);
     io->tls = SSL_new(io->ctx);
-    if (!io->tls || SSL_set_fd(io->tls, (int)io->fd) != 1)
+    if (!io->tls || SSL_set_fd(io->tls, io->fd) != 1)
         return mail_fail(io->error, "Không gắn được TLS vào socket.");
     unsigned char address[16];
     if (inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1) {
@@ -200,22 +159,16 @@ int smtp_io_send(SmtpIO *io, const char *data, size_t len)
 {
     while (len) {
         int chunk = len > 16384 ? 16384 : (int)len;
-        int n;
+        ssize_t n;
 #ifdef SMTP_WITH_TLS
         if (io->tls)
             n = SSL_write(io->tls, data, chunk);
         else
 #endif
         {
-#ifdef _WIN32
-            n = send(io->fd, data, chunk, 0);
-            if (n < 0 && WSAGetLastError() == WSAEINTR)
-                continue;
-#else
-            n = (int)send(io->fd, data, (size_t)chunk, MSG_NOSIGNAL);
+            n = send(io->fd, data, (size_t)chunk, MSG_NOSIGNAL);
             if (n < 0 && errno == EINTR)
                 continue;
-#endif
         }
         if (n <= 0)
             return mail_fail(io->error, "Kết nối SMTP bị ngắt hoặc hết thời gian gửi.");
@@ -227,22 +180,16 @@ int smtp_io_send(SmtpIO *io, const char *data, size_t len)
 
 static int refill(SmtpIO *io)
 {
-    int n;
+    ssize_t n;
 #ifdef SMTP_WITH_TLS
     if (io->tls)
         n = SSL_read(io->tls, io->buffer, sizeof io->buffer);
     else
 #endif
     {
-#ifdef _WIN32
         do {
             n = recv(io->fd, io->buffer, sizeof io->buffer, 0);
-        } while (n < 0 && WSAGetLastError() == WSAEINTR);
-#else
-        do {
-            n = (int)recv(io->fd, io->buffer, sizeof io->buffer, 0);
         } while (n < 0 && errno == EINTR);
-#endif
     }
     if (n <= 0)
         return mail_fail(io->error, n == 0 ? "Máy chủ SMTP đã đóng kết nối."
@@ -278,10 +225,7 @@ void smtp_io_close(SmtpIO *io)
     SSL_free(io->tls);
     SSL_CTX_free(io->ctx);
 #endif
-    if (io->fd != BAD_SOCKET)
-        closesocket(io->fd);
-#ifdef _WIN32
-    WSACleanup();
-#endif
+    if (io->fd >= 0)
+        close(io->fd);
     free(io);
 }

@@ -17,20 +17,11 @@
 
 ## Biên dịch và chạy
 
-Cần GCC và GNU Make. Chạy trong thư mục chứa `Makefile`.
-
-**Linux hoặc WSL**
+Trên Linux hoặc Ubuntu trong WSL, cần có GCC và GNU Make. Chạy các lệnh sau trong thư mục chứa `Makefile`.
 
 ```sh
 make
 ./mail_client
-```
-
-**Windows (MinGW / MinGW-w64)**
-
-```powershell
-mingw32-make
-.\mail_client.exe
 ```
 
 **Biên dịch kèm OpenSSL (cho POP3S, STLS, SMTP STARTTLS)**

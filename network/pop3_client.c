@@ -1,12 +1,3 @@
-#ifdef _WIN32
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-typedef SOCKET Pop3Socket;
-#define POP3_BAD_SOCKET INVALID_SOCKET
-#else
 #define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <errno.h>
@@ -15,12 +6,9 @@ typedef SOCKET Pop3Socket;
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
-typedef int Pop3Socket;
-#define POP3_BAD_SOCKET (-1)
-#define closesocket close
+
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
-#endif
 #endif
 
 #include "pop3_client.h"
@@ -42,7 +30,7 @@ enum {
 };
 
 struct Pop3Client {
-    Pop3Socket fd;
+    int fd;
     int connected;
     char buffer[8192];
     size_t pos;
@@ -63,31 +51,14 @@ static void sanitize_reply(const char *src, char *dst, size_t cap)
     dst[n] = '\0';
 }
 
-static int connect_timed(Pop3Socket fd, const struct addrinfo *addr)
+static int connect_timed(int fd, const struct addrinfo *addr)
 {
-#ifdef _WIN32
-    u_long mode = 1;
-    if (ioctlsocket(fd, FIONBIO, &mode))
-        return -1;
-    DWORD timeout = POP3_TIMEOUT_SECONDS * 1000;
-    int len = sizeof(int);
-    int nfds = 0;
-#else
     int flags = fcntl(fd, F_GETFL);
     if (fd >= FD_SETSIZE || flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK))
         return -1;
-    struct timeval timeout = {POP3_TIMEOUT_SECONDS, 0};
-    socklen_t len = sizeof(int);
-    int nfds = fd + 1;
-#endif
-    if (connect(fd, addr->ai_addr, (int)addr->ai_addrlen) != 0) {
-#ifdef _WIN32
-        if (WSAGetLastError() != WSAEWOULDBLOCK)
-            return -1;
-#else
+    if (connect(fd, addr->ai_addr, addr->ai_addrlen) != 0) {
         if (errno != EINPROGRESS)
             return -1;
-#endif
         fd_set writable, failed;
         FD_ZERO(&writable);
         FD_ZERO(&failed);
@@ -95,20 +66,16 @@ static int connect_timed(Pop3Socket fd, const struct addrinfo *addr)
         FD_SET(fd, &failed);
         struct timeval wait = {POP3_TIMEOUT_SECONDS, 0};
         int status = 0;
-        if (select(nfds, NULL, &writable, &failed, &wait) <= 0 ||
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&status, &len) || status)
+        socklen_t len = sizeof status;
+        if (select(fd + 1, NULL, &writable, &failed, &wait) <= 0 ||
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &status, &len) || status)
             return -1;
     }
-#ifdef _WIN32
-    mode = 0;
-    if (ioctlsocket(fd, FIONBIO, &mode))
-        return -1;
-#else
     if (fcntl(fd, F_SETFL, flags))
         return -1;
-#endif
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout) ||
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof timeout))
+    struct timeval timeout = {POP3_TIMEOUT_SECONDS, 0};
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout))
         return -1;
     return 0;
 }
@@ -124,7 +91,7 @@ static int pop3_upgrade_tls(Pop3Client *c, const char *host, MailError *error)
         return mail_fail(error, "Không khởi tạo được TLS hoặc kho chứng chỉ CA.");
     SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
     c->tls = SSL_new(c->ctx);
-    if (!c->tls || SSL_set_fd(c->tls, (int)c->fd) != 1)
+    if (!c->tls || SSL_set_fd(c->tls, c->fd) != 1)
         return mail_fail(error, "Không gắn được TLS vào socket POP3.");
     unsigned char addr[16];
     if (inet_pton(AF_INET, host, addr) == 1 || inet_pton(AF_INET6, host, addr) == 1) {
@@ -148,22 +115,16 @@ static int pop3_send_all(Pop3Client *c, const char *data, size_t len, MailError 
 {
     while (len) {
         int chunk = len > 16384 ? 16384 : (int)len;
-        int n;
+        ssize_t n;
 #ifdef SMTP_WITH_TLS
         if (c->tls)
             n = SSL_write(c->tls, data, chunk);
         else
 #endif
         {
-#ifdef _WIN32
-            n = send(c->fd, data, chunk, 0);
-            if (n < 0 && WSAGetLastError() == WSAEINTR)
-                continue;
-#else
-            n = (int)send(c->fd, data, (size_t)chunk, MSG_NOSIGNAL);
+            n = send(c->fd, data, (size_t)chunk, MSG_NOSIGNAL);
             if (n < 0 && errno == EINTR)
                 continue;
-#endif
         }
         if (n <= 0) {
             c->connected = 0;
@@ -177,22 +138,16 @@ static int pop3_send_all(Pop3Client *c, const char *data, size_t len, MailError 
 
 static int pop3_refill(Pop3Client *c, MailError *error)
 {
-    int n;
+    ssize_t n;
 #ifdef SMTP_WITH_TLS
     if (c->tls)
         n = SSL_read(c->tls, c->buffer, sizeof c->buffer);
     else
 #endif
     {
-#ifdef _WIN32
         do {
             n = recv(c->fd, c->buffer, sizeof c->buffer, 0);
-        } while (n < 0 && WSAGetLastError() == WSAEINTR);
-#else
-        do {
-            n = (int)recv(c->fd, c->buffer, sizeof c->buffer, 0);
         } while (n < 0 && errno == EINTR);
-#endif
     }
     if (n <= 0) {
         c->connected = 0;
@@ -349,16 +304,7 @@ Pop3Client *pop3_connect(const Pop3Config *config, MailError *error)
         mail_fail(error, "Không đủ bộ nhớ cho kết nối POP3.");
         return NULL;
     }
-    c->fd = POP3_BAD_SOCKET;
-
-#ifdef _WIN32
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa)) {
-        mail_fail(error, "Không khởi tạo được Winsock.");
-        free(c);
-        return NULL;
-    }
-#endif
+    c->fd = -1;
 
     char service[8];
     snprintf(service, sizeof service, "%u", (unsigned)config->port);
@@ -372,18 +318,18 @@ Pop3Client *pop3_connect(const Pop3Config *config, MailError *error)
     }
 
     for (const struct addrinfo *a = addresses; a; a = a->ai_next) {
-        Pop3Socket fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (fd == POP3_BAD_SOCKET)
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0)
             continue;
         if (!connect_timed(fd, a)) {
             c->fd = fd;
             break;
         }
-        closesocket(fd);
+        close(fd);
     }
     freeaddrinfo(addresses);
 
-    if (c->fd == POP3_BAD_SOCKET) {
+    if (c->fd < 0) {
         mail_fail(error, "Không kết nối được tới POP3 Server %s:%u.",
                   config->host, (unsigned)config->port);
         pop3_close(c);
@@ -622,10 +568,7 @@ void pop3_close(Pop3Client *client)
     SSL_free(client->tls);
     SSL_CTX_free(client->ctx);
 #endif
-    if (client->fd != POP3_BAD_SOCKET)
-        closesocket(client->fd);
-#ifdef _WIN32
-    WSACleanup();
-#endif
+    if (client->fd >= 0)
+        close(client->fd);
     free(client);
 }
