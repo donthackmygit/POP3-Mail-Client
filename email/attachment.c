@@ -1,6 +1,4 @@
-#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
-#endif
 
 #include "attachment.h"
 #include "../utils/base64.h"
@@ -10,14 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#include <direct.h>
-#include <windows.h>
-#else
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 static int ci_eq(const char *a, const char *b)
 {
@@ -33,20 +25,6 @@ static int ci_eq(const char *a, const char *b)
     }
     return *a == '\0' && *b == '\0';
 }
-
-#ifdef _WIN32
-static wchar_t *utf8_to_wide(const char *s)
-{
-    int len = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
-    if (len <= 0)
-        return NULL;
-    wchar_t *w = malloc((size_t)len * sizeof *w);
-    if (!w)
-        return NULL;
-    MultiByteToWideChar(CP_UTF8, 0, s, -1, w, len);
-    return w;
-}
-#endif
 
 int attachment_sanitize_name(const char *raw_name, char *out, size_t capacity)
 {
@@ -97,24 +75,6 @@ int attachment_ensure_dir(const char *dir_path, MailError *error)
     if (!dir_path || !*dir_path)
         return mail_fail(error, "Thư mục lưu trữ không hợp lệ.");
 
-#ifdef _WIN32
-    wchar_t *wdir = utf8_to_wide(dir_path);
-    if (!wdir)
-        return mail_fail(error, "Không chuyển đổi được đường dẫn thư mục.");
-    DWORD attrs = GetFileAttributesW(wdir);
-    if (attrs != INVALID_FILE_ATTRIBUTES) {
-        int is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        free(wdir);
-        if (!is_dir)
-            return mail_fail(error, "Đường dẫn '%s' tồn tại nhưng không phải thư mục.", dir_path);
-        return 0;
-    }
-    BOOL ok = CreateDirectoryW(wdir, NULL);
-    free(wdir);
-    if (!ok && GetLastError() != ERROR_ALREADY_EXISTS)
-        return mail_fail(error, "Không tạo được thư mục '%s'.", dir_path);
-    return 0;
-#else
     struct stat st;
     if (stat(dir_path, &st) == 0) {
         if (!S_ISDIR(st.st_mode))
@@ -124,37 +84,13 @@ int attachment_ensure_dir(const char *dir_path, MailError *error)
     if (mkdir(dir_path, 0755) != 0 && errno != EEXIST)
         return mail_fail(error, "Không tạo được thư mục '%s' (%s).", dir_path, strerror(errno));
     return 0;
-#endif
 }
 
 int attachment_file_exists(const char *path)
 {
     if (!path || !*path)
         return 0;
-#ifdef _WIN32
-    wchar_t *wpath = utf8_to_wide(path);
-    if (!wpath)
-        return 0;
-    DWORD attrs = GetFileAttributesW(wpath);
-    free(wpath);
-    return attrs != INVALID_FILE_ATTRIBUTES;
-#else
     return access(path, F_OK) == 0;
-#endif
-}
-
-static FILE *open_binary_write(const char *path)
-{
-#ifdef _WIN32
-    wchar_t *wpath = utf8_to_wide(path);
-    if (!wpath)
-        return NULL;
-    FILE *fp = _wfopen(wpath, L"wb");
-    free(wpath);
-    return fp;
-#else
-    return fopen(path, "wb");
-#endif
 }
 
 static int build_path(const char *dir, const char *name, char *out, size_t cap)
@@ -270,7 +206,7 @@ AttachmentSaveStatus attachment_save(const EmailAttachment *att,
         write_len = actual;
     }
 
-    FILE *fp = open_binary_write(saved_path);
+    FILE *fp = fopen(saved_path, "wb");
     if (!fp) {
         free(decoded);
         mail_fail(error, "Không mở được tệp '%s' để ghi (%s).", saved_path, strerror(errno));

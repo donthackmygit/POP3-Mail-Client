@@ -1,26 +1,17 @@
-#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
-#endif
 
 #include "mime_writer.h"
 #include "../utils/base64.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
-
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#define strcasecmp _stricmp
-#else
-#include <fcntl.h>
-#include <strings.h>
 #include <unistd.h>
-#endif
 
 typedef struct {
     FILE *stream;
@@ -103,22 +94,6 @@ static int open_attachment(Attachment *file, const char *path, MailError *error)
         return mail_fail(error, "Tên tệp đính kèm không hợp lệ hoặc dài quá 255 byte.");
     file->name = name;
 
-#ifdef _WIN32
-    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    if (!len)
-        return mail_fail(error, "Đường dẫn không đúng UTF-8.");
-    wchar_t *wide = malloc((size_t)len * sizeof *wide);
-    if (!wide)
-        return mail_fail(error, "Không đủ bộ nhớ cho đường dẫn.");
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, len);
-    file->stream = _wfopen(wide, L"rb");
-    free(wide);
-    if (!file->stream)
-        return mail_fail(error, "Không mở được %s (%s).", name, strerror(errno));
-    struct __stat64 st;
-    if (_fstat64(_fileno(file->stream), &st) || (st.st_mode & _S_IFMT) != _S_IFREG)
-        return mail_fail(error, "%s không phải tệp thông thường.", name);
-#else
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd == -1)
         return mail_fail(error, "Không mở được %s (%s).", name, strerror(errno));
@@ -132,7 +107,6 @@ static int open_attachment(Attachment *file, const char *path, MailError *error)
         close(fd);
         return mail_fail(error, "Không đọc được %s.", name);
     }
-#endif
     if (st.st_size < 0)
         return mail_fail(error, "Không lấy được kích thước của %s.", name);
     file->bytes = (uint64_t)st.st_size;

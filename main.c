@@ -1,6 +1,4 @@
-#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
-#endif
 
 #include "email/attachment.h"
 #include "email/email_parser.h"
@@ -15,24 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-
-static UINT saved_input_cp, saved_output_cp;
-
-static void restore_console(void)
-{
-    if (saved_input_cp)
-        SetConsoleCP(saved_input_cp);
-    if (saved_output_cp)
-        SetConsoleOutputCP(saved_output_cp);
-}
-#else
 #include <termios.h>
 #include <unistd.h>
-#endif
 
 static void usage(const char *program)
 {
@@ -62,19 +44,6 @@ static int parse_port(const char *arg, unsigned short *out_port)
 
 static int prompt_password_hidden(const char *prompt, char *out, size_t capacity)
 {
-#ifdef _WIN32
-    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD mode = 0;
-    int is_console = GetConsoleMode(in, &mode);
-    if (is_console)
-        SetConsoleMode(in, mode & ~ENABLE_ECHO_INPUT);
-    int res = prompt_line(prompt, out, capacity);
-    if (is_console) {
-        SetConsoleMode(in, mode);
-        putchar('\n');
-    }
-    return res;
-#else
     struct termios old_t, hidden_t;
     int is_tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &old_t) == 0;
     if (is_tty) {
@@ -88,7 +57,6 @@ static int prompt_password_hidden(const char *prompt, char *out, size_t capacity
         putchar('\n');
     }
     return res;
-#endif
 }
 
 static void print_truncated(const char *text, size_t max_chars)
@@ -350,15 +318,7 @@ static void handle_download_attachment(Pop3Client *client, const char *download_
 
 int main(int argc, char **argv)
 {
-#ifdef _WIN32
-    saved_input_cp = GetConsoleCP();
-    saved_output_cp = GetConsoleOutputCP();
-    atexit(restore_console);
-    SetConsoleCP(CP_UTF8);
-    SetConsoleOutputCP(CP_UTF8);
-#else
     signal(SIGPIPE, SIG_IGN);
-#endif
 
     Pop3Config pop3_cfg = {.host = "127.0.0.1", .port = 110};
     SmtpConfig smtp_cfg = {.host = NULL, .port = 25};

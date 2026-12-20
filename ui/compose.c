@@ -1,17 +1,11 @@
-#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
-#endif
 
 #include "compose.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <termios.h>
 #include <unistd.h>
-#endif
 
 int prompt_line(const char *prompt, char *out, size_t capacity)
 {
@@ -54,12 +48,6 @@ int prompt_address(const char *prompt, const char *domain, char address[256])
 
 static int password_prompt(char password[256])
 {
-#ifdef _WIN32
-    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD mode;
-    if (!GetConsoleMode(in, &mode) || !SetConsoleMode(in, mode & ~ENABLE_ECHO_INPUT))
-        return -1;
-#else
     struct termios old, hidden;
     if (tcgetattr(STDIN_FILENO, &old))
         return -1;
@@ -67,15 +55,9 @@ static int password_prompt(char password[256])
     hidden.c_lflag &= ~ECHO;
     if (tcsetattr(STDIN_FILENO, TCSANOW, &hidden))
         return -1;
-#endif
     int result = prompt_line("Mật khẩu SMTP (ẩn khi nhập): ", password, 256);
-#ifdef _WIN32
-    if (!SetConsoleMode(in, mode))
-        result = -1;
-#else
     if (tcsetattr(STDIN_FILENO, TCSANOW, &old))
         result = -1;
-#endif
     putchar('\n');
     return result;
 }
